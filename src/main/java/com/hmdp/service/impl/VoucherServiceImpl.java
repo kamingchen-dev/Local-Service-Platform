@@ -1,0 +1,90 @@
+package com.hmdp.service.impl;
+
+import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.hmdp.dto.Result;
+import com.hmdp.entity.Voucher;
+import com.hmdp.mapper.VoucherMapper;
+import com.hmdp.entity.SeckillVoucher;
+import com.hmdp.service.ISeckillVoucherService;
+import com.hmdp.service.IVoucherService;
+import com.hmdp.utils.RedisConstants;
+import com.hmdp.utils.SystemConstants;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import javax.annotation.Resource;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static com.hmdp.utils.RedisConstants.SECKILL_STOCK_KEY;
+
+@Service
+@Slf4j
+public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> implements IVoucherService {
+
+    @Resource
+    private ISeckillVoucherService seckillVoucherService;
+
+    @Resource
+    private StringRedisTemplate stringRedisTemplate;
+
+    @Resource
+    private Cache cache;
+
+    @Override
+    public Result queryVoucherOfShop(Long shopId) {
+        List<Voucher> vouchers = getBaseMapper().queryVoucherOfShop(shopId);
+        return Result.ok(vouchers);
+    }
+
+    @Override
+    @Transactional
+    public void addSeckillVoucher(Voucher voucher) {
+        save(voucher);
+        SeckillVoucher seckillVoucher = new SeckillVoucher();
+        seckillVoucher.setVoucherId(voucher.getId());
+        seckillVoucher.setStock(voucher.getStock());
+        seckillVoucher.setBeginTime(voucher.getBeginTime());
+        seckillVoucher.setEndTime(voucher.getEndTime());
+        seckillVoucherService.save(seckillVoucher);
+
+        stringRedisTemplate.opsForValue().set(SECKILL_STOCK_KEY + voucher.getId(), voucher.getStock().toString());
+    }
+
+    @Override
+    public Result queryVoucherDetail(Long voucherId) {
+
+        String key = RedisConstants.CACHE_VOUCHER_DETAIL + voucherId;
+
+        // Resolve through the local cache, Redis, and finally the database.
+        Voucher v = (Voucher) cache.get(key,
+                k -> {
+                    String json = stringRedisTemplate.opsForValue().get(key);
+                    if(StrUtil.isNotBlank(json)) {
+                        log.debug("Voucher cache hit in Redis, voucherId={}", voucherId);
+                        return JSONUtil.toBean(json, Voucher.class);
+                    }
+                    Voucher voucher = getById(voucherId);
+                    if (voucher == null || voucher.getType()==1) {
+                        return null;
+                    }
+                    log.debug("Voucher loaded from database, voucherId={}", voucherId);
+                    stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(voucher), 120, TimeUnit.SECONDS);
+                    return voucher;
+                });
+        if (v == null) {
+            return Result.fail("Voucher not found");
+        }
+        return Result.ok(v);
+    }
+
+
+}
