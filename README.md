@@ -20,7 +20,7 @@ This is a learning and portfolio project. Some production concerns—such as rel
 - RabbitMQ with Spring AMQP
 - Caffeine
 - Redisson
-- JJWT
+- JWT
 - Maven
 
 ## Core Features
