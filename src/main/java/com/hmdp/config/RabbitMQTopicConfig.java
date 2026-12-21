@@ -12,6 +12,7 @@ import org.springframework.context.annotation.Configuration;
 public class RabbitMQTopicConfig {
     public static final String QUEUE = "seckillQueue";
     public static final String EXCHANGE = "seckillExchange";
+    public static final String SECKILL_FAILURE_QUEUE = "seckill.orders.failed";
     public static final String CACHE_QUEUE = "shop.cache.invalidate";
     public static final String CACHE_DEAD_QUEUE = "shop.cache.invalidate.failed";
 
@@ -28,6 +29,11 @@ public class RabbitMQTopicConfig {
     @Bean
     public Binding binding() {
         return BindingBuilder.bind(queue()).to(topicExchange()).with("seckill.#");
+    }
+
+    @Bean
+    public Queue seckillFailureQueue() {
+        return QueueBuilder.durable(SECKILL_FAILURE_QUEUE).build();
     }
 
     @Bean

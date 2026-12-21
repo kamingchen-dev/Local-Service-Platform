@@ -18,7 +18,7 @@ if urlparse(base).hostname not in {"127.0.0.1", "localhost", "::1"}:
     parser.error("Use a local demo instance. This test creates sample accounts, reviews and orders.")
 
 
-def call(path, *, method="GET", body=None, token=None, expected_error=None):
+def call(path, *, method="GET", body=None, token=None, expected_error=None, envelope=False):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -29,7 +29,7 @@ def call(path, *, method="GET", body=None, token=None, expected_error=None):
         assert not result["success"] and expected_error in result["errorMsg"], (path, result)
     else:
         assert result["success"], (path, result)
-    return result.get("data")
+    return result if envelope else result.get("data")
 
 
 def sign_in(phone, password=None, code=None):
@@ -122,6 +122,20 @@ call(f"/voucher-order/{order}", token=b, expected_error="Order not found")
 call(f"/voucher-order/seckill/{sale_id}", method="POST", token=manager, expected_error="out of stock")
 assert len(call("/voucher-order/mine", token=a)) >= 2
 print("PASS regular claim, Redis reservation, RabbitMQ order persistence, duplicates and sold-out behavior")
+
+for number in range(1, 10):
+    voucher_id = call("/voucher", method="POST", token=manager, body={
+        "shopId": 3, "title": f"Order history voucher {number}", "subTitle": "Demo",
+        "rules": "One claim per member", "payValue": 300, "actualValue": 500,
+    })
+    call(f"/voucher-order/claim/{voucher_id}", method="POST", token=a)
+first_page = call("/voucher-order/mine?current=1", token=a, envelope=True)
+second_page = call("/voucher-order/mine?current=2", token=a, envelope=True)
+assert first_page["total"] == second_page["total"] == 11
+assert len(first_page["data"]) == 10 and len(second_page["data"]) == 1
+assert second_page["data"][0]["id"] == claim
+assert claim not in {item["id"] for item in first_page["data"]}
+print("PASS order history pagination (10 orders on page 1, 1 order on page 2)")
 
 assert call("/user/sign", method="POST", token=a) >= 1
 assert call("/user/sign/count", method="POST", token=a) >= 1

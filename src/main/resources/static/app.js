@@ -14,6 +14,7 @@ const state = {
 };
 
 const fallbackImage = "/images/harbour-table.jpg";
+const ordersPerPage = 10;
 const hkd = new Intl.NumberFormat("en-HK", { style: "currency", currency: "HKD", currencyDisplay: "narrowSymbol" });
 const localTime = new Intl.DateTimeFormat("en-HK", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Hong_Kong" });
 
@@ -80,8 +81,8 @@ function show(html, version) {
 }
 
 function route() {
-  const [page = "explore", detail] = location.hash.slice(1).split("/");
-  return { page: page || "explore", detail };
+  const [page, detail, fromPage] = location.hash.slice(1).split("/");
+  return { page: page || "explore", detail, fromPage };
 }
 
 function go(page) {
@@ -385,46 +386,75 @@ function orderBadge(status) {
   return `<span class="tag ${status === "Pending" ? "pending" : status === "Rejected" ? "rejected" : ""}">${escapeHtml(status)}</span>`;
 }
 
-async function orders(version) {
-  if (!requireMember("orders")) return;
-  const result = await api("/voucher-order/mine");
-  const pending = await Promise.all(state.pending.map(id =>
-    api("/voucher-order/" + id).then(value => value.data).catch(() => null)));
-  const extras = pending.filter(item => item && item.status !== "Confirmed");
-  rememberPending(extras.filter(item => item.status === "Pending").map(item => item.id));
-  const items = [...extras, ...(result.data || [])];
+function parseOrderPage(value) {
+  const page = Number(value);
+  return Number.isInteger(page) && page >= 1 && page <= 2147483647 ? page : 1;
+}
+
+function ordersPath(page) {
+  return page === 1 ? "orders" : `orders/${page}`;
+}
+
+function orderPager(page, totalPages) {
+  if (totalPages === 1) return "";
+  return `<nav class="order-pagination actions" aria-label="Order pages">
+    ${page > 1 ? `<a class="button secondary" rel="prev" href="#${ordersPath(page - 1)}">Previous page</a>` : ""}
+    <span class="muted">Page ${page} of ${totalPages}</span>
+    ${page < totalPages ? `<a class="button secondary" rel="next" href="#${ordersPath(page + 1)}">Next page</a>` : ""}
+  </nav>`;
+}
+
+async function orders(page, version) {
+  if (!requireMember(ordersPath(page))) return;
+  const result = await api(`/voucher-order/mine?current=${page}`);
+  if (version !== state.routeVersion) return;
+  const totalPages = Math.max(1, Math.ceil(result.total / ordersPerPage));
+  if (page > totalPages) {
+    location.replace(`#${ordersPath(totalPages)}`);
+    return;
+  }
+
+  const recent = page === 1 ? await Promise.all(state.pending.map(id =>
+    api("/voucher-order/" + id).then(value => value.data).catch(() => null))) : [];
+  if (version !== state.routeVersion) return;
+  const reservations = recent.filter(item => item && item.status !== "Confirmed");
+  if (page === 1 && state.user) rememberPending(reservations.map(item => item.id));
+  const items = [...reservations, ...(result.data || [])];
   show(`<section class="narrow stack"><h1 class="order-header">Your orders</h1>
-    ${items.length ? items.map(item => `<a class="panel split" href="#order/${escapeHtml(item.id)}">
+    ${items.length ? items.map(item => `<a class="panel split" href="#order/${escapeHtml(item.id)}/${page}">
       <strong>${escapeHtml(item.title)}</strong>${orderBadge(item.status)}</a>`).join("")
       : '<p class="notice">You have no orders yet. Explore shops to find a voucher.</p>'}
+    ${orderPager(page, totalPages)}
     <div><a class="button secondary" href="#explore">Explore shops</a></div></section>`, version);
 }
 
-async function orderDetail(id, version, remaining = 10) {
-  if (!requireMember("order/" + id)) return;
+async function orderDetail(id, fromPage, version, remaining = 10) {
+  if (!requireMember(`order/${id}/${fromPage}`)) return;
+  if (!/^\d+$/.test(id)) throw new Error("Order not found.");
   const { data: order } = await api("/voucher-order/" + id);
-  show(`<section class="narrow stack"><a class="back" href="#orders">← Your orders</a>
+  if (version !== state.routeVersion) return;
+  show(`<section class="narrow stack"><a class="back" href="#${ordersPath(fromPage)}">← Your orders</a>
     <div class="panel stack"><div class="split"><h1 class="order-header">${escapeHtml(order.title)}</h1>
       ${orderBadge(order.status)}</div><p class="muted order-id">Order ${escapeHtml(order.id)}</p>
       <p>${order.status === "Pending" ? "Your reservation is waiting to be recorded."
         : order.status === "Confirmed" ? "Your voucher order has been recorded."
-          : "The reservation did not complete."}</p>
+          : "The reservation did not complete. You can try again if the sale is still open."}</p>
       ${order.createdAt ? `<p class="muted">${escapeHtml(dateLabel(order.createdAt))}</p>` : ""}
       ${order.status === "Pending" ? '<div><button class="button secondary" data-action="refresh">Refresh status</button></div>' : ""}
     </div></section>`, version);
   if (order.status === "Pending" && remaining > 0) {
     setTimeout(() => {
       if (version === state.routeVersion) {
-        orderDetail(id, version, remaining - 1).catch(error => notify(error.message, true));
+        orderDetail(id, fromPage, version, remaining - 1).catch(error => notify(error.message, true));
       }
     }, 1400);
-  } else if (order.status !== "Pending") {
+  } else if (order.status === "Confirmed") {
     rememberPending(state.pending.filter(existing => existing !== order.id));
   }
 }
 
 async function render() {
-  const { page, detail } = route();
+  const { page, detail, fromPage } = route();
   const version = ++state.routeVersion;
   drawNav();
   show('<p class="notice" role="status">Loading…</p>', version);
@@ -437,8 +467,8 @@ async function render() {
     else if (page === "member") await memberPage(detail, version);
     else if (page === "login") authForm(["code", "reset"].includes(detail) ? detail : "password", version);
     else if (page === "profile") await profile(version);
-    else if (page === "orders") await orders(version);
-    else if (page === "order") await orderDetail(detail, version);
+    else if (page === "orders") await orders(parseOrderPage(detail), version);
+    else if (page === "order") await orderDetail(detail, parseOrderPage(fromPage), version);
     else await explore(version);
   } catch (error) {
     show(`<div class="panel stack"><p class="error" role="alert">${escapeHtml(error.message)}</p>

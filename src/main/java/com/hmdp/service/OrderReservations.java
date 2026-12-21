@@ -30,8 +30,16 @@ public class OrderReservations {
         return result;
     }
 
-    public void reject(VoucherOrder order) {
-        redis.execute(REJECT, keys(order), order.getUserId().toString(), owner(order));
+    public boolean reject(VoucherOrder order) {
+        Long result = redis.execute(REJECT, keys(order), order.getUserId().toString(), owner(order));
+        if (result == null) {
+            throw new IllegalStateException("Stock release returned no result");
+        }
+        return result == 1;
+    }
+
+    public boolean isPending(VoucherOrder order) {
+        return (owner(order) + ":Pending").equals(status(order.getId()));
     }
 
     public String status(long id) {

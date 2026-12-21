@@ -4,52 +4,49 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hmdp.config.RabbitMQTopicConfig;
 import com.hmdp.entity.VoucherOrder;
-import com.hmdp.service.ISeckillVoucherService;
-import com.hmdp.service.IVoucherOrderService;
-import com.hmdp.service.OrderReservations;
+import com.hmdp.service.SeckillOrderProcessor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Slf4j
 @Service
 public class MQReceiver {
-    private final IVoucherOrderService orders;
-    private final ISeckillVoucherService stock;
-    private final OrderReservations reservations;
+    private final SeckillOrderProcessor orders;
     private final ObjectMapper json;
 
-    public MQReceiver(IVoucherOrderService orders, ISeckillVoucherService stock,
-                      OrderReservations reservations, ObjectMapper json) {
+    public MQReceiver(SeckillOrderProcessor orders, ObjectMapper json) {
         this.orders = orders;
-        this.stock = stock;
-        this.reservations = reservations;
         this.json = json;
     }
 
-    @Transactional
     @RabbitListener(queues = RabbitMQTopicConfig.QUEUE)
     public void receiveSeckillMessage(String message) throws JsonProcessingException {
+        VoucherOrder order = readOrder(message);
+        if (orders.persist(order)) {
+            log.info("Persisted flash-sale order {}", order.getId());
+        }
+    }
+
+    @RabbitListener(queues = RabbitMQTopicConfig.SECKILL_FAILURE_QUEUE)
+    public void recoverSeckillOrder(String message) {
+        VoucherOrder order;
+        try {
+            order = readOrder(message);
+        } catch (JsonProcessingException | IllegalArgumentException ex) {
+            log.error("Discarded invalid flash-sale message from recovery queue", ex);
+            return;
+        }
+        if (orders.rejectIfUnstored(order)) {
+            log.info("Released failed flash-sale order {}", order.getId());
+        }
+    }
+
+    private VoucherOrder readOrder(String message) throws JsonProcessingException {
         VoucherOrder order = json.readValue(message, VoucherOrder.class);
-        if (orders.getById(order.getId()) != null) {
-            return;
+        if (order == null || order.getId() == null || order.getUserId() == null || order.getVoucherId() == null) {
+            throw new IllegalArgumentException("Flash-sale message is missing order fields");
         }
-        long previouslyOrdered = orders.query().eq("user_id", order.getUserId())
-                .eq("voucher_id", order.getVoucherId()).count();
-        if (previouslyOrdered > 0) {
-            reservations.reject(order);
-            return;
-        }
-        boolean available = stock.update().setSql("stock = stock - 1")
-                .eq("voucher_id", order.getVoucherId()).gt("stock", 0).update();
-        if (!available) {
-            reservations.reject(order);
-            return;
-        }
-        if (!orders.save(order)) {
-            throw new IllegalStateException("Voucher order could not be stored");
-        }
-        log.info("Persisted flash-sale order {}", order.getId());
+        return order;
     }
 }

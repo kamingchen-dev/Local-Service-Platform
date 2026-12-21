@@ -28,7 +28,7 @@ Run `docker compose stop` to stop the demo. Start it again with `docker compose 
 1. Browse by category or search for **Harbour Table**. **Near Central** sorts shops by distance from Central.
 2. Open a shop and reserve a flash-sale voucher. The order page follows the reservation from **Pending** to **Confirmed** after the MySQL insert. Claim a regular voucher to see the synchronous order path.
 3. Open **Reviews** to publish a shop review with an optional image, like a review, or add a comment. Open a member profile to follow them and switch to the **Following** feed for new reviews.
-4. In **Profile**, change your display name, check in for the day, or sign out. **Orders** shows your confirmed orders and pending reservations from the current browser session.
+4. In **Profile**, change your display name, check in for the day, or sign out. **Orders** shows confirmed orders in pages of 10. The first page also shows pending and rejected reservations from the current browser session.
 
 ## How it works
 
@@ -58,6 +58,7 @@ flowchart TD
 
 - Redis Lua checks stock and one-order-per-account eligibility together, reserves stock, and records the pending order. The service then publishes the order to RabbitMQ.
 - The consumer applies a conditional stock decrement and inserts the order in one MySQL transaction. Confirmed status is read from the persisted order, and API order IDs are strings so browsers retain the full value.
+- When the order consumer runs out of retries, it waits for RabbitMQ to confirm delivery to a durable recovery queue. The recovery consumer checks for a committed order under the same MySQL stock-row lock. If the order was never stored, Redis Lua marks it `Rejected`, restores the reserved stock, and clears the duplicate-order check in one operation. Replayed failures leave the inventory and order state as they are.
 - Regular vouchers use a direct claim, with one order per account and voucher. Flash-sale ordering also checks the activity window on the server.
 
 ### Accounts and community
@@ -75,13 +76,15 @@ Successful responses use a JSON envelope with `success` and an optional `data` f
 | Authentication | `POST /user/login`, `POST /user/code?phone=...`, `POST /user/password/reset`, `POST /user/logout` |
 | Shops | `GET /shop-type/list`, `GET /shop/{id}`, `GET /shop/of/name`, `GET /shop/of/type` |
 | Vouchers | `GET /voucher/list/{shopId}`, `GET /voucher/detail/{voucherId}` |
-| Orders | `POST /voucher-order/claim/{voucherId}`, `POST /voucher-order/seckill/{voucherId}`, `GET /voucher-order/{id}`, `GET /voucher-order/mine` |
+| Orders | `POST /voucher-order/claim/{voucherId}`, `POST /voucher-order/seckill/{voucherId}`, `GET /voucher-order/{id}`, `GET /voucher-order/mine?current=1` |
 | Reviews | `GET /blog/hot`, `GET /blog/of/shop`, `GET /blog/of/follow`, `POST /blog`, `PUT /blog/like/{id}` |
 | Comments and photos | `GET /blog-comments/{blogId}`, `POST /blog-comments/{blogId}`, `POST /upload/blog` |
 | Members | `GET /user/me`, `PUT /user/me`, `PUT /follow/{id}/{isFollow}`, `GET /follow/common/{id}`, `POST /user/sign`, `POST /user/sign/count` |
 | Management | `POST /shop`, `PUT /shop`, `POST /voucher`, `POST /voucher/seckill` |
 
 Shop management takes a JSON shop record. A flash-sale voucher also takes a positive `stock` and a UTC `beginTime` and `endTime` in ISO local date-time format. Voucher amounts are integer cents.
+
+The order history endpoint returns the requested page in `data` and the total number of confirmed orders in `total`. The page number starts at 1.
 
 ## Verify locally
 
@@ -97,7 +100,7 @@ With the demo running, use Python 3 to exercise the storefront and its real MySQ
 python3 scripts/smoke.py http://127.0.0.1:8081
 ```
 
-The smoke test creates sample members, reviews, and voucher orders. Use a disposable demo database for verification. The test checks cold-cache reads, cache invalidation after a shop update, sign-in and sign-out, voucher claims, a confirmed flash-sale order, duplicate and sold-out handling, and community actions.
+The smoke test creates sample members, reviews, and voucher orders. Use a disposable demo database for verification. The test checks cold-cache reads, cache invalidation after a shop update, sign-in and sign-out, voucher claims, flash-sale confirmation, duplicate and sold-out handling, order history pagination, and community actions.
 
 For manual development, import [the schema](src/main/resources/db/hmdp.sql) into a MySQL database and optionally load [demo data](src/main/resources/db/demo.sql) into a fresh local database. Set the Spring datasource, Redis, and RabbitMQ connection variables and provide `HMDP_JWT_USER_SECRET_KEY` before running `mvn spring-boot:run`. For the disposable sample database, enable `HMDP_DEMO_ENABLED=true` and set `HMDP_MANAGER_ID=2`. The schema uses `CREATE TABLE IF NOT EXISTS`, so updates to constraints for an existing database should be applied as a database migration.
 

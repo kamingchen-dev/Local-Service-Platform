@@ -14,6 +14,7 @@ import com.hmdp.service.ISeckillVoucherService;
 import com.hmdp.service.IVoucherOrderService;
 import com.hmdp.service.IVoucherService;
 import com.hmdp.service.OrderReservations;
+import com.hmdp.service.SeckillOrderProcessor;
 import com.hmdp.utils.RedisIdWorker;
 import com.hmdp.utils.UserHolder;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +45,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     private final ISeckillVoucherService flashSales;
     private final IVoucherService vouchers;
     private final OrderReservations reservations;
+    private final SeckillOrderProcessor seckillOrders;
     private final RedissonClient redisson;
     private final TransactionTemplate transactions;
     private final Cache<Long, SeckillVoucher> schedules = Caffeine.newBuilder()
@@ -51,7 +53,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     public VoucherOrderServiceImpl(RedisIdWorker ids, MQSender sender, StringRedisTemplate redis,
                                    ISeckillVoucherService flashSales, IVoucherService vouchers,
-                                   OrderReservations reservations, RedissonClient redisson,
+                                   OrderReservations reservations, SeckillOrderProcessor seckillOrders,
+                                   RedissonClient redisson,
                                    TransactionTemplate transactions) {
         this.ids = ids;
         this.sender = sender;
@@ -59,6 +62,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         this.flashSales = flashSales;
         this.vouchers = vouchers;
         this.reservations = reservations;
+        this.seckillOrders = seckillOrders;
         this.redisson = redisson;
         this.transactions = transactions;
     }
@@ -151,7 +155,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     @Override
     public Result myOrders(int current) {
-        if (current < 1 || current > 200) {
+        if (current < 1) {
             return Result.fail("Enter a valid page.");
         }
         Page<VoucherOrder> page = query().eq("user_id", UserHolder.getUser().getId())
@@ -179,9 +183,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     private void rejectIfUnstored(VoucherOrder order) {
         try {
-            if (getById(order.getId()) == null) {
-                reservations.reject(order);
-            }
+            seckillOrders.rejectIfUnstored(order);
         } catch (RuntimeException ex) {
             log.warn("Unable to reconcile rejected order {}", order.getId(), ex);
         }
