@@ -18,6 +18,10 @@ spring:
         max-idle: 10
         min-idle: 1
         time-between-eviction-runs: 10s
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
   jackson:
     default-property-inclusion: non_null
 
@@ -27,14 +31,23 @@ spring:
     password: ${SPRING_RABBITMQ_PASSWORD:guest}
     virtual-host: /
     port: ${SPRING_RABBITMQ_PORT:5672}
+    publisher-confirm-type: correlated
+    publisher-returns: true
     listener:
       simple:
-        concurrency: 10
-        max-concurrency: 10
+        concurrency: 2
+        max-concurrency: 4
         prefetch: 1
         auto-startup: true
-        default-requeue-rejected: true
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 4
+          initial-interval: 800ms
+          max-interval: 5000ms
+          multiplier: 2
     template:
+      mandatory: true
       retry:
         enabled: true
         initial-interval: 1000ms
@@ -48,10 +61,9 @@ logging:
     com.hmdp: ${HMDP_LOG_LEVEL:info}
 
 hmdp:
+  demo:
+    enabled: ${HMDP_DEMO_ENABLED:false}
+  manager-id: ${HMDP_MANAGER_ID:0}
   jwt:
-    admin-secret-key: ${HMDP_JWT_ADMIN_SECRET_KEY}
-    admin-ttl: 21600000
-    admin-token-name: authentication
-    user-secret-key: ${HMDP_JWT_USER_SECRET_KEY}
+    user-secret-key: ${HMDP_JWT_USER_SECRET_KEY:}
     user-ttl: 21600000
-    user-token-name: authentication

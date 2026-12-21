@@ -1,6 +1,7 @@
 package com.hmdp.controller;
 
 import com.hmdp.limiter.annotation.RateLimiter;
+import com.hmdp.utils.PublicEndpoint;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -8,6 +9,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/coupon")
 public class TestCouponController {
+    @PublicEndpoint
     @GetMapping("seckill")
     @RateLimiter(
             key = "coupon:seckill:global",
@@ -32,6 +34,7 @@ public class TestCouponController {
         return "Coupon claimed successfully";
     }
 
+    @PublicEndpoint
     @GetMapping("merchant")
     @RateLimiter(
             key = "merchant:info:",

@@ -48,6 +48,11 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     @Override
     @Transactional
     public void addSeckillVoucher(Voucher voucher) {
+        if (voucher.getStock() == null || voucher.getStock() < 1 || voucher.getBeginTime() == null
+                || voucher.getEndTime() == null || !voucher.getEndTime().isAfter(voucher.getBeginTime())) {
+            throw new IllegalArgumentException("Enter positive stock and a valid flash-sale time range.");
+        }
+        voucher.setType(1).setStatus(1);
         save(voucher);
         SeckillVoucher seckillVoucher = new SeckillVoucher();
         seckillVoucher.setVoucherId(voucher.getId());
@@ -56,7 +61,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         seckillVoucher.setEndTime(voucher.getEndTime());
         seckillVoucherService.save(seckillVoucher);
 
-        stringRedisTemplate.opsForValue().set(SECKILL_STOCK_KEY + voucher.getId(), voucher.getStock().toString());
+
     }
 
     @Override
@@ -73,7 +78,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
                         return JSONUtil.toBean(json, Voucher.class);
                     }
                     Voucher voucher = getById(voucherId);
-                    if (voucher == null || voucher.getType()==1) {
+                    if (voucher == null || !Integer.valueOf(0).equals(voucher.getType())
+                            || !Integer.valueOf(1).equals(voucher.getStatus())) {
                         return null;
                     }
                     log.debug("Voucher loaded from database, voucherId={}", voucherId);

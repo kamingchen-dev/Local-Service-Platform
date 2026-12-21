@@ -1,88 +1,114 @@
 package com.hmdp.controller;
 
-
 import cn.hutool.core.bean.BeanUtil;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hmdp.dto.LoginFormDTO;
 import com.hmdp.dto.Result;
 import com.hmdp.dto.UserDTO;
-import com.hmdp.entity.Blog;
 import com.hmdp.entity.User;
 import com.hmdp.entity.UserInfo;
-import com.hmdp.service.IBlogService;
+import com.hmdp.limiter.annotation.RateLimiter;
 import com.hmdp.service.IUserInfoService;
 import com.hmdp.service.IUserService;
-import com.hmdp.utils.SystemConstants;
+import com.hmdp.service.UserSessions;
+import com.hmdp.utils.PublicEndpoint;
 import com.hmdp.utils.UserHolder;
-import lombok.extern.slf4j.Slf4j;
+import io.jsonwebtoken.Claims;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
-import javax.annotation.Resource;
 import javax.servlet.http.HttpSession;
-import java.util.List;
+import java.util.Collections;
 
-@Slf4j
 @RestController
 @RequestMapping("/user")
 public class UserController {
+    private final IUserService userService;
+    private final IUserInfoService userInfoService;
+    private final UserSessions sessions;
+    private final boolean demo;
 
-    @Resource
-    private IUserService userService;
+    public UserController(IUserService userService, IUserInfoService userInfoService, UserSessions sessions,
+                          @Value("${hmdp.demo.enabled:false}") boolean demo) {
+        this.userService = userService;
+        this.userInfoService = userInfoService;
+        this.sessions = sessions;
+        this.demo = demo;
+    }
 
-    @Resource
-    private IUserInfoService userInfoService;
+    @PublicEndpoint
+    @GetMapping("/demo")
+    public Result demo() {
+        return Result.ok(Collections.singletonMap("enabled", demo));
+    }
 
-    @PostMapping("code")
+    @PublicEndpoint
+    @PostMapping("/code")
+    @RateLimiter(key = "user:code", limit = 12, window = 60, type = RateLimiter.LimitType.IP)
     public Result sendCode(@RequestParam("phone") String phone, HttpSession session) {
         return userService.sendCode(phone, session);
     }
 
+    @PublicEndpoint
     @PostMapping("/login")
-    public Result login(@RequestBody LoginFormDTO loginForm){
-        return userService.login(loginForm);
+    @RateLimiter(key = "user:login", limit = 30, window = 60, type = RateLimiter.LimitType.IP)
+    public Result login(@RequestBody LoginFormDTO form) {
+        return userService.login(form);
+    }
+
+    @PublicEndpoint
+    @PostMapping("/password/reset")
+    @RateLimiter(key = "user:password", limit = 10, window = 60, type = RateLimiter.LimitType.IP)
+    public Result resetPassword(@RequestBody LoginFormDTO form) {
+        return userService.resetPassword(form);
     }
 
     @PostMapping("/logout")
-    public Result logout(){
-        return Result.fail("Feature not implemented");
+    public Result logout(@RequestAttribute(UserSessions.AUTHENTICATED_TOKEN) Claims claims) {
+        sessions.revoke(claims);
+        return Result.ok();
     }
 
     @GetMapping("/me")
-    public Result me(){
-        UserDTO user = UserHolder.getUser();
-        return Result.ok(user);
+    public Result me() {
+        return queryUserById(UserHolder.getUser().getId());
     }
 
-    @GetMapping("/info/{id}")
-    public Result info(@PathVariable("id") Long userId){
-        UserInfo info = userInfoService.getById(userId);
-        if (info == null) {
-            return Result.ok();
+    @PutMapping("/me")
+    public Result rename(@RequestBody UserDTO request) {
+        String name = request.getNickName() == null ? "" : request.getNickName().trim();
+        if (name.isEmpty() || name.length() > 32) {
+            return Result.fail("Enter a display name with 1 to 32 characters.");
         }
-        info.setCreateTime(null);
-        info.setUpdateTime(null);
+        userService.update().eq("id", UserHolder.getUser().getId()).set("nick_name", name).update();
+        return me();
+    }
+
+    @PublicEndpoint
+    @GetMapping("/info/{id}")
+    public Result info(@PathVariable("id") Long userId) {
+        UserInfo info = userInfoService.getById(userId);
+        if (info != null) {
+            info.setBirthday(null);
+            info.setCreateTime(null);
+            info.setUpdateTime(null);
+        }
         return Result.ok(info);
     }
 
+    @PublicEndpoint
     @GetMapping("/{id}")
-    public Result queryUserById(@PathVariable("id") Long userId){
-        User user = userService.getById(userId);
-        if (user == null) {
-            return Result.ok();
-        }
-        UserDTO userDTO = BeanUtil.copyProperties(user, UserDTO.class);
-        return Result.ok(userDTO);
+    public Result queryUserById(@PathVariable Long id) {
+        User user = userService.getById(id);
+        return user == null ? Result.ok() : Result.ok(BeanUtil.copyProperties(user, UserDTO.class));
     }
 
     @PostMapping("/sign")
-    public Result sign(){
+    public Result sign() {
         return userService.sign();
     }
 
     @PostMapping("/sign/count")
-    public Result signCount(){
+    public Result signCount() {
         return userService.signCount();
     }
-
-
 }

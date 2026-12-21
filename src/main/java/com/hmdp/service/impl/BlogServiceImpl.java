@@ -11,6 +11,7 @@ import com.hmdp.entity.Blog;
 import com.hmdp.entity.Follow;
 import com.hmdp.entity.User;
 import com.hmdp.mapper.BlogMapper;
+import com.hmdp.mapper.ShopMapper;
 import com.hmdp.service.IBlogService;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.service.IFollowService;
@@ -43,6 +44,9 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
     @Resource
     private IFollowService followService;
 
+    @Resource
+    private ShopMapper shopMapper;
+
     @Override
     public Result queryHotBlog(Integer current) {
         Page<Blog> page = query()
@@ -54,6 +58,20 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
             this.isBlogLiked(blog);
         });
         return Result.ok(records);
+    }
+
+    @Override
+    public Result queryBlogOfShop(Long shopId, int current) {
+        if (current < 1 || current > 200) {
+            return Result.fail("Enter a valid page.");
+        }
+        Page<Blog> page = query().eq("shop_id", shopId).orderByDesc("id")
+                .page(new Page<>(current, SystemConstants.MAX_PAGE_SIZE));
+        page.getRecords().forEach(blog -> {
+            queryBlogUser(blog);
+            isBlogLiked(blog);
+        });
+        return Result.ok(page.getRecords(), page.getTotal());
     }
 
     @Override
@@ -82,6 +100,9 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
 
     @Override
     public Result likeBlog(Long id) {
+        if (getById(id) == null) {
+            return Result.fail("Review not found.");
+        }
         Long userId = UserHolder.getUser().getId();
         String key = BLOG_LIKED_KEY + id;
         Double score = stringRedisTemplate.opsForZSet().score(key, userId.toString());
@@ -122,12 +143,19 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
     @Override
     public Result saveBlog(Blog blog) {
         UserDTO user = UserHolder.getUser();
-        blog.setUserId(user.getId());
-        try{
-            save(blog);
-        }catch (Exception e){
-            return Result.fail("Failed to create blog post");
+        String title = blog.getTitle() == null ? "" : blog.getTitle().trim();
+        String content = blog.getContent() == null ? "" : blog.getContent().trim();
+        if (title.isEmpty() || title.length() > 255 || content.isEmpty() || content.length() > 2048
+                || blog.getShopId() == null || shopMapper.selectById(blog.getShopId()) == null) {
+            return Result.fail("Choose a shop and enter a review title and text.");
         }
+        Blog published = new Blog().setShopId(blog.getShopId()).setUserId(user.getId())
+                .setTitle(title).setContent(content).setImages(acceptedImages(blog.getImages(), user.getId()))
+                .setLiked(0).setComments(0);
+        if (!save(published)) {
+            return Result.fail("The review could not be published.");
+        }
+        blog = published;
         List<Follow> followUsers = followService.query().eq("follow_user_id", user.getId()).list();
         // Fan out the new blog to each follower's time-ordered inbox.
         for(Follow follow:followUsers){
@@ -150,7 +178,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         }
         List<Long> ids = new ArrayList<>(typedTuples.size());
         long minTime = 0;
-        int os = 1;
+        int os = 0;
         for (ZSetOperations.TypedTuple<String> typedTuple : typedTuples) {
             ids.add(Long.valueOf(typedTuple.getValue()));
             long time = typedTuple.getScore().longValue();
@@ -174,16 +202,26 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         }
         ScrollResult r = new ScrollResult();
         r.setList(blogs);
-        r.setOffset(os);
+        r.setOffset(minTime == max ? os + offset : os);
         r.setMinTime(minTime);
         return Result.ok(r);
+    }
+
+    private String acceptedImages(String images, Long userId) {
+        if (images == null || images.isEmpty()) {
+            return "";
+        }
+        String prefix = "/uploads/blogs/" + userId + "-";
+        return java.util.Arrays.stream(images.split(",")).filter(image ->
+                image.startsWith(prefix) && image.substring(prefix.length()).matches("[a-f0-9-]{36}\\.(jpeg|png)"))
+                .limit(4).collect(java.util.stream.Collectors.joining(","));
     }
 
     private void queryBlogUser(Blog blog) {
         Long userId = blog.getUserId();
         User user = userService.getById(userId);
-        blog.setName(user.getNickName());
-        blog.setIcon(user.getIcon());
+        blog.setName(user == null ? "Former member" : user.getNickName());
+        blog.setIcon(user == null ? null : user.getIcon());
     }
 
 

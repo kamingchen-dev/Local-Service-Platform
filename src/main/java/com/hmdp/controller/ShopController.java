@@ -7,6 +7,8 @@ import com.hmdp.dto.Result;
 import com.hmdp.entity.Shop;
 import com.hmdp.service.IShopService;
 import com.hmdp.utils.SystemConstants;
+import com.hmdp.utils.PublicEndpoint;
+import com.hmdp.utils.ManagerEndpoint;
 import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
@@ -18,22 +20,25 @@ public class ShopController {
     @Resource
     public IShopService shopService;
 
+    @PublicEndpoint
     @GetMapping("/{id}")
     public Result queryShopById(@PathVariable("id") Long id) {
         return shopService.queryBiId(id);
     }
 
+    @ManagerEndpoint
     @PostMapping
     public Result saveShop(@RequestBody Shop shop) {
-        shopService.save(shop);
-        return Result.ok(shop.getId());
+        return shopService.create(shop);
     }
 
+    @ManagerEndpoint
     @PutMapping
     public Result updateShop(@RequestBody Shop shop) {
         return shopService.update(shop);
     }
 
+    @PublicEndpoint
     @GetMapping("/of/type")
     public Result queryShopByType(
             @RequestParam("typeId") Integer typeId,
@@ -44,14 +49,20 @@ public class ShopController {
           return shopService.queryShopByType(typeId, current, x, y);
     }
 
+    @PublicEndpoint
     @GetMapping("/of/name")
     public Result queryShopByName(
             @RequestParam(value = "name", required = false) String name,
+            @RequestParam(value = "typeId", required = false) Long typeId,
             @RequestParam(value = "current", defaultValue = "1") Integer current
     ) {
+        if (current < 1 || current > 200) {
+            return Result.fail("Enter a valid page.");
+        }
         Page<Shop> page = shopService.query()
                 .like(StrUtil.isNotBlank(name), "name", name)
-                .page(new Page<>(current, SystemConstants.MAX_PAGE_SIZE));
-        return Result.ok(page.getRecords());
+                .eq(typeId != null, "type_id", typeId)
+                .orderByAsc("id").page(new Page<>(current, SystemConstants.MAX_PAGE_SIZE));
+        return Result.ok(page.getRecords(), page.getTotal());
     }
 }

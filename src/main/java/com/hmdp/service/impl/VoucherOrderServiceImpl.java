@@ -1,89 +1,189 @@
 package com.hmdp.service.impl;
 
-import cn.hutool.core.bean.BeanUtil;
-import com.alibaba.fastjson.JSON;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.hmdp.dto.Result;
+import com.hmdp.entity.SeckillVoucher;
+import com.hmdp.entity.Voucher;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.mapper.VoucherOrderMapper;
 import com.hmdp.rebbitmq.MQSender;
 import com.hmdp.service.ISeckillVoucherService;
 import com.hmdp.service.IVoucherOrderService;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.hmdp.service.IVoucherService;
+import com.hmdp.service.OrderReservations;
 import com.hmdp.utils.RedisIdWorker;
 import com.hmdp.utils.UserHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
-import org.springframework.aop.framework.AopContext;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.data.redis.connection.stream.*;
+import org.springframework.amqp.AmqpConnectException;
+import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.Resource;
-import java.time.Duration;
-import java.util.Collections;
-import java.util.List;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.*;
-import com.google.common.util.concurrent.RateLimiter;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
-@Service
+import static com.hmdp.utils.RedisConstants.SECKILL_STOCK_KEY;
+
 @Slf4j
-public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, VoucherOrder> implements IVoucherOrderService {
-    @Resource
-    private RedisIdWorker redisIdWorker;
-    @Resource
-    private MQSender mqSender;
-    @Resource
-    private StringRedisTemplate stringRedisTemplate;
+@Service
+public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, VoucherOrder>
+        implements IVoucherOrderService {
+    private final RedisIdWorker ids;
+    private final MQSender sender;
+    private final StringRedisTemplate redis;
+    private final ISeckillVoucherService flashSales;
+    private final IVoucherService vouchers;
+    private final OrderReservations reservations;
+    private final RedissonClient redisson;
+    private final TransactionTemplate transactions;
+    private final Cache<Long, SeckillVoucher> schedules = Caffeine.newBuilder()
+            .maximumSize(1_000).expireAfterWrite(30, TimeUnit.SECONDS).build();
 
-    private RateLimiter rateLimiter=RateLimiter.create(10);
-
-    // Redis executes the eligibility check and reservation as one atomic operation.
-    private static final DefaultRedisScript<Long> SECKILL_SCRIPT;
-
-    static {
-        SECKILL_SCRIPT = new DefaultRedisScript<>();
-        SECKILL_SCRIPT.setLocation(new ClassPathResource("seckill.lua"));
-        SECKILL_SCRIPT.setResultType(Long.class);
+    public VoucherOrderServiceImpl(RedisIdWorker ids, MQSender sender, StringRedisTemplate redis,
+                                   ISeckillVoucherService flashSales, IVoucherService vouchers,
+                                   OrderReservations reservations, RedissonClient redisson,
+                                   TransactionTemplate transactions) {
+        this.ids = ids;
+        this.sender = sender;
+        this.redis = redis;
+        this.flashSales = flashSales;
+        this.vouchers = vouchers;
+        this.reservations = reservations;
+        this.redisson = redisson;
+        this.transactions = transactions;
     }
-
 
     @Override
     public Result seckillVoucher(Long voucherId) {
-        Long userId = UserHolder.getUser().getId();
-
-        if(userId==null){
-            return Result.fail("Authentication required");
+        SeckillVoucher sale = schedules.get(voucherId, flashSales::getById);
+        if (sale == null) {
+            return Result.fail("Flash sale not found.");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (sale.getBeginTime() == null || now.isBefore(sale.getBeginTime())) {
+            return Result.fail("The flash sale has not started.");
+        }
+        if (sale.getEndTime() == null || !now.isBefore(sale.getEndTime())) {
+            return Result.fail("The flash sale has ended.");
         }
 
-        Long r = stringRedisTemplate.execute(
-                SECKILL_SCRIPT,
-                Collections.emptyList(),
-                voucherId.toString(),
-                userId.toString()
-        );
-        int result = r.intValue();
-        if (result != 0) {
-            return Result.fail(r == 1 ? "Voucher out of stock" : "Duplicate voucher order");
+        String stockKey = SECKILL_STOCK_KEY + voucherId;
+        if (!Boolean.TRUE.equals(redis.hasKey(stockKey))) {
+            SeckillVoucher current = flashSales.getById(voucherId);
+            if (current == null) {
+                return Result.fail("Flash sale not found.");
+            }
+            redis.opsForValue().setIfAbsent(stockKey, current.getStock().toString());
         }
-
-        VoucherOrder voucherOrder = new VoucherOrder();
-        long orderId = redisIdWorker.nextId("order");
-        voucherOrder.setId(orderId);
-        voucherOrder.setUserId(userId);
-        voucherOrder.setVoucherId(voucherId);
-
-        // Persist the reserved order asynchronously to keep the request path short.
-        mqSender.sendSeckillMessage(JSON.toJSONString(voucherOrder));
-
-
-        return Result.ok(orderId);
+        VoucherOrder order = orderFor(voucherId);
+        long decision = reservations.reserve(order);
+        if (decision != 0) {
+            return Result.fail(decision == 1 ? "Voucher out of stock." : "You already ordered this voucher.");
+        }
+        try {
+            CorrelationData correlation = sender.sendSeckillMessage(order);
+            correlation.getFuture().addCallback(confirm -> {
+                if (!confirm.isAck() || correlation.getReturnedMessage() != null) {
+                    rejectIfUnstored(order);
+                }
+            }, error -> log.warn("Confirmation unavailable for order {}", order.getId(), error));
+        } catch (AmqpConnectException ex) {
+            reservations.reject(order);
+            return Result.fail("Ordering is temporarily unavailable. Please try again.");
+        } catch (AmqpException ex) {
+            // A disconnected publisher may still have delivered the message.
+            log.warn("Delivery cannot yet be confirmed for order {}", order.getId(), ex);
+        }
+        return Result.ok(order.getId().toString());
     }
 
+    @Override
+    public Result claim(Long voucherId) {
+        Voucher voucher = vouchers.getById(voucherId);
+        if (voucher == null || !Integer.valueOf(0).equals(voucher.getType())
+                || !Integer.valueOf(1).equals(voucher.getStatus())) {
+            return Result.fail("This voucher is unavailable.");
+        }
+        VoucherOrder order = orderFor(voucherId);
+        RLock lock = redisson.getLock("lock:claim:" + order.getUserId() + ":" + voucherId);
+        lock.lock();
+        try {
+            return transactions.execute(tx -> {
+                if (query().eq("user_id", order.getUserId()).eq("voucher_id", voucherId).count() > 0) {
+                    return Result.fail("You already claimed this voucher.");
+                }
+                if (!save(order)) {
+                    throw new IllegalStateException("Voucher claim could not be stored");
+                }
+                return Result.ok(order.getId().toString());
+            });
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public Result status(Long id) {
+        long userId = UserHolder.getUser().getId();
+        VoucherOrder order = getById(id);
+        if (order != null && order.getUserId() == userId) {
+            return Result.ok(orderView(id, order.getVoucherId(), "Confirmed", order.getCreateTime()));
+        }
+        String cached = reservations.status(id);
+        if (cached != null) {
+            String[] fields = cached.split(":");
+            if (fields.length == 3 && fields[0].equals(Long.toString(userId))) {
+                return Result.ok(orderView(id, Long.parseLong(fields[1]), fields[2], null));
+            }
+        }
+        return Result.fail("Order not found.");
+    }
+
+    @Override
+    public Result myOrders(int current) {
+        if (current < 1 || current > 200) {
+            return Result.fail("Enter a valid page.");
+        }
+        Page<VoucherOrder> page = query().eq("user_id", UserHolder.getUser().getId())
+                .orderByDesc("id").page(new Page<>(current, 10));
+        return Result.ok(page.getRecords().stream()
+                .map(order -> orderView(order.getId(), order.getVoucherId(), "Confirmed", order.getCreateTime()))
+                .collect(Collectors.toList()), page.getTotal());
+    }
+
+    private VoucherOrder orderFor(long voucherId) {
+        return new VoucherOrder().setId(ids.nextId("order"))
+                .setVoucherId(voucherId).setUserId(UserHolder.getUser().getId());
+    }
+
+    private Map<String, Object> orderView(long id, long voucherId, String status, LocalDateTime created) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", Long.toString(id));
+        result.put("voucherId", voucherId);
+        result.put("status", status);
+        result.put("createdAt", created);
+        Voucher voucher = vouchers.getById(voucherId);
+        result.put("title", voucher == null ? "Voucher " + voucherId : voucher.getTitle());
+        return result;
+    }
+
+    private void rejectIfUnstored(VoucherOrder order) {
+        try {
+            if (getById(order.getId()) == null) {
+                reservations.reject(order);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("Unable to reconcile rejected order {}", order.getId(), ex);
+        }
+    }
 }

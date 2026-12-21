@@ -4,7 +4,7 @@ import cn.hutool.core.util.StrUtil;
 
 public class RegexUtils {
     public static boolean isPhoneInvalid(String phone){
-        return mismatch(phone, RegexPatterns.PHONE_REGEX);
+        return mismatch(phone, RegexPatterns.PHONE_REGEX) && mismatch(phone, "[0-9]{8}");
     }
     public static boolean isEmailInvalid(String email){
         return mismatch(email, RegexPatterns.EMAIL_REGEX);

@@ -2,83 +2,109 @@ package com.hmdp.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.dto.Result;
 import com.hmdp.dto.UserDTO;
+import com.hmdp.entity.Blog;
 import com.hmdp.entity.Follow;
-import com.hmdp.entity.User;
+import com.hmdp.mapper.BlogMapper;
 import com.hmdp.mapper.FollowMapper;
 import com.hmdp.service.IFollowService;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.service.IUserService;
+import com.hmdp.utils.CacheClient;
 import com.hmdp.utils.UserHolder;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
-import javax.annotation.Resource;
+import java.time.ZoneId;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static com.hmdp.utils.RedisConstants.FEED_KEY;
+
 @Service
 public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> implements IFollowService {
+    private final StringRedisTemplate redis;
+    private final IUserService users;
+    private final BlogMapper blogs;
+    private final CacheClient locks;
 
-    @Resource
-    private StringRedisTemplate stringRedisTemplate;
-
-    @Resource
-    private IUserService userService;
+    public FollowServiceImpl(StringRedisTemplate redis, IUserService users, BlogMapper blogs, CacheClient locks) {
+        this.redis = redis;
+        this.users = users;
+        this.blogs = blogs;
+        this.locks = locks;
+    }
 
     @Override
-    public Result follow(Long followUserId, Boolean isFollow) {
+    public Result follow(Long followedId, Boolean following) {
         Long userId = UserHolder.getUser().getId();
-        String key = "follow:" + userId;
-
-        if(isFollow){
-            Follow follow = new Follow();
-            follow.setUserId(userId);
-            follow.setFollowUserId(followUserId);
-            boolean isSuccess = save(follow);
-            if(isSuccess){
-
-                stringRedisTemplate.opsForSet().add(key, followUserId.toString());
-            }
-        }else{
-            boolean isSuccess = remove(new QueryWrapper<Follow>()
-                    .eq("user_id", userId).eq("follow_user_id", followUserId));
-            if(isSuccess){
-                stringRedisTemplate.opsForSet().remove(key, followUserId.toString());
-            }
+        if (userId.equals(followedId) || users.getById(followedId) == null) {
+            return Result.fail("Choose another member to follow.");
         }
-
-        return Result.ok();
+        return locks.withLock("lock:follow:" + userId, () -> {
+            hydrateSet(userId);
+            if (following) {
+                if (!follows(userId, followedId)) {
+                    save(new Follow().setUserId(userId).setFollowUserId(followedId));
+                }
+                redis.opsForSet().add(followKey(userId), followedId.toString());
+                List<Blog> recent = blogs.selectList(new QueryWrapper<Blog>().eq("user_id", followedId)
+                        .orderByDesc("id").last("LIMIT 30"));
+                for (Blog blog : recent) {
+                    long published = blog.getCreateTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+                    redis.opsForZSet().addIfAbsent(FEED_KEY + userId, blog.getId().toString(), published);
+                }
+            } else {
+                remove(new QueryWrapper<Follow>().eq("user_id", userId).eq("follow_user_id", followedId));
+                redis.opsForSet().remove(followKey(userId), followedId.toString());
+                List<Object> postedIds = blogs.selectObjs(new QueryWrapper<Blog>().select("id").eq("user_id", followedId));
+                if (!postedIds.isEmpty()) {
+                    Object[] members = postedIds.stream().map(Object::toString).toArray();
+                    redis.opsForZSet().remove(FEED_KEY + userId, members);
+                }
+            }
+            return Result.ok();
+        });
     }
 
     @Override
-    public Result isFollow(Long followUserId) {
-        Long userId = UserHolder.getUser().getId();
-
-        Integer count = query().eq("user_id", userId).eq("follow_user_id", followUserId).count();
-        return Result.ok(count > 0);
+    public Result isFollow(Long followedId) {
+        return Result.ok(follows(UserHolder.getUser().getId(), followedId));
     }
 
     @Override
-    public Result followCommons(Long id) {
+    public Result followCommons(Long otherId) {
         Long userId = UserHolder.getUser().getId();
-        String key = "follow:" + userId;
-        String key2 = "follow:" + id;
-        Set<String> intersect = stringRedisTemplate.opsForSet().intersect(key, key2);
-        if(intersect==null||intersect.isEmpty()){
+        hydrateSet(userId);
+        hydrateSet(otherId);
+        Set<String> common = redis.opsForSet().intersect(followKey(userId), followKey(otherId));
+        if (common == null || common.isEmpty()) {
             return Result.ok(Collections.emptyList());
         }
-        List<Long> ids = intersect.stream().map(a -> Long.valueOf(a)).collect(Collectors.toList());
-        List<UserDTO> users = userService.listByIds(ids)
-                .stream()
-                .map(user -> BeanUtil.copyProperties(user, UserDTO.class))
-                .collect(Collectors.toList());
-        if(users==null||users.isEmpty()){
-            return Result.ok();
+        List<Long> ids = common.stream().map(Long::valueOf).collect(Collectors.toList());
+        return Result.ok(users.listByIds(ids).stream().map(user -> BeanUtil.copyProperties(user, UserDTO.class))
+                .collect(Collectors.toList()));
+    }
+
+    private void hydrateSet(Long id) {
+        if (Boolean.TRUE.equals(redis.hasKey(followKey(id)))) {
+            return;
         }
-        return Result.ok(users);
+        String[] follows = query().eq("user_id", id).list().stream()
+                .map(item -> item.getFollowUserId().toString()).toArray(String[]::new);
+        if (follows.length > 0) {
+            redis.opsForSet().add(followKey(id), follows);
+        }
+    }
+
+    private boolean follows(Long userId, Long followedId) {
+        return query().eq("user_id", userId).eq("follow_user_id", followedId).count() > 0;
+    }
+
+    private static String followKey(Long id) {
+        return "follow:" + id;
     }
 }

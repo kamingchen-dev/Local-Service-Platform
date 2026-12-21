@@ -1,55 +1,71 @@
 package com.hmdp.controller;
 
-import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.util.StrUtil;
 import com.hmdp.dto.Result;
 import com.hmdp.utils.SystemConstants;
-import lombok.extern.slf4j.Slf4j;
+import com.hmdp.utils.UserHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
+import java.io.InputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Iterator;
+import java.util.Locale;
 import java.util.UUID;
 
-@Slf4j
 @RestController
-@RequestMapping("upload")
+@RequestMapping("/upload")
 public class UploadController {
+    private final Path directory = Paths.get(SystemConstants.IMAGE_UPLOAD_DIR, "blogs")
+            .toAbsolutePath().normalize();
 
-    @PostMapping("blog")
-    public Result uploadImage(@RequestParam("file") MultipartFile image) {
-        try {
-            String originalFilename = image.getOriginalFilename();
-            String fileName = createNewFileName(originalFilename);
-            image.transferTo(new File(SystemConstants.IMAGE_UPLOAD_DIR, fileName));
-            log.debug("Blog image uploaded, fileName={}", fileName);
-            return Result.ok(fileName);
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to upload blog image", e);
+    @PostMapping("/blog")
+    public Result uploadImage(@RequestParam("file") MultipartFile image) throws IOException {
+        if (image.isEmpty() || image.getSize() > 5L * 1024 * 1024) {
+            return Result.fail("Choose a JPEG or PNG image up to 5 MB.");
+        }
+        try (InputStream input = image.getInputStream(); ImageInputStream stream = ImageIO.createImageInputStream(input)) {
+            if (stream == null) {
+                return Result.fail("Choose a valid JPEG or PNG image.");
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) {
+                return Result.fail("Choose a valid JPEG or PNG image.");
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(stream);
+                String format = reader.getFormatName().toLowerCase(Locale.ROOT);
+                if (!format.equals("jpeg") && !format.equals("png")) {
+                    return Result.fail("Choose a JPEG or PNG image.");
+                }
+                if ((long) reader.getWidth(0) * reader.getHeight(0) > 12_000_000) {
+                    return Result.fail("Choose an image smaller than 12 megapixels.");
+                }
+                String filename = UserHolder.getUser().getId() + "-" + UUID.randomUUID() + "." + format;
+                Files.createDirectories(directory);
+                if (!ImageIO.write(reader.read(0), format, directory.resolve(filename).toFile())) {
+                    throw new IOException("Image could not be encoded");
+                }
+                return Result.ok("/uploads/blogs/" + filename);
+            } finally {
+                reader.dispose();
+            }
         }
     }
 
-    @GetMapping("/blog/delete")
-    public Result deleteBlogImg(@RequestParam("name") String filename) {
-        File file = new File(SystemConstants.IMAGE_UPLOAD_DIR, filename);
-        if (file.isDirectory()) {
-            return Result.fail("Invalid file name");
+    @RequestMapping(value = {"/blog", "/blog/delete"}, method = RequestMethod.DELETE)
+    public Result deleteBlogImg(@RequestParam("name") String name) throws IOException {
+        String prefix = "/uploads/blogs/" + UserHolder.getUser().getId() + "-";
+        if (!name.startsWith(prefix) || !name.substring(prefix.length()).matches("[a-f0-9-]{36}\\.(jpeg|png)")) {
+            return Result.fail("Image not found.");
         }
-        FileUtil.del(file);
+        Files.deleteIfExists(directory.resolve(name.substring("/uploads/blogs/".length())));
         return Result.ok();
-    }
-
-    private String createNewFileName(String originalFilename) {
-        String suffix = StrUtil.subAfter(originalFilename, ".", true);
-        String name = UUID.randomUUID().toString();
-        int hash = name.hashCode();
-        int d1 = hash & 0xF;
-        int d2 = (hash >> 4) & 0xF;
-        File dir = new File(SystemConstants.IMAGE_UPLOAD_DIR, StrUtil.format("/blogs/{}/{}", d1, d2));
-        if (!dir.exists()) {
-            dir.mkdirs();
-        }
-        return StrUtil.format("/blogs/{}/{}/{}.{}", d1, d2, name, suffix);
     }
 }

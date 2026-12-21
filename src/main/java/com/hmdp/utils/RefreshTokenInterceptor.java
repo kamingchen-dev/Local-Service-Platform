@@ -1,55 +1,51 @@
 package com.hmdp.utils;
 
 import cn.hutool.core.bean.BeanUtil;
-import cn.hutool.core.util.StrUtil;
 import com.hmdp.dto.UserDTO;
-import com.hmdp.entity.User;
-import com.hmdp.properties.JwtProperties;
+import com.hmdp.service.UserSessions;
 import io.jsonwebtoken.Claims;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import io.jsonwebtoken.JwtException;
+import org.springframework.util.StringUtils;
+import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
-import javax.servlet.http.HttpSession;
-
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
-
-import static com.hmdp.utils.RedisConstants.LOGIN_USER_KEY;
-import static com.hmdp.utils.RedisConstants.LOGIN_USER_TTL;
 
 public class RefreshTokenInterceptor implements HandlerInterceptor {
+    private final UserSessions sessions;
 
-    private StringRedisTemplate stringRedisTemplate;
-    private JwtProperties jwtProperties;
-
-    public RefreshTokenInterceptor(StringRedisTemplate stringRedisTemplate, JwtProperties jwtProperties) {
-        this.stringRedisTemplate = stringRedisTemplate;
-        this.jwtProperties = jwtProperties;
+    public RefreshTokenInterceptor(UserSessions sessions) {
+        this.sessions = sessions;
     }
 
     @Override
-    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
-        String token = request.getHeader("authorization");
-        if(StrUtil.isBlank(token)){
+    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        if (!(handler instanceof HandlerMethod)) {
+            return true;
+        }
+        String header = request.getHeader("Authorization");
+        if (!StringUtils.hasText(header)) {
             return true;
         }
         try {
-            Claims claims = JwtUtil.parseJWT(jwtProperties.getAdminSecretKey(), token);
-            UserDTO userDTO = BeanUtil.fillBeanWithMap(claims, new UserDTO(), false);
-            // Expose the authenticated user only for the lifetime of this request.
-            UserHolder.saveUser(userDTO);
+            Claims claims = sessions.authenticate(header);
+            UserDTO user = BeanUtil.fillBeanWithMap(claims, new UserDTO(), false);
+            if (user.getId() == null) {
+                throw new IllegalArgumentException("Missing user identity");
+            }
+            request.setAttribute(UserSessions.AUTHENTICATED_TOKEN, claims);
+            UserHolder.saveUser(user);
             return true;
-        } catch (Exception ex) {
-            response.setStatus(401);
+        } catch (JwtException | IllegalArgumentException ex) {
+            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             return false;
         }
     }
 
     @Override
-    public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) throws Exception {
-        // Always clear pooled request threads to prevent identity leakage.
+    public void afterCompletion(HttpServletRequest request, HttpServletResponse response,
+                                Object handler, Exception ex) {
         UserHolder.removeUser();
     }
 }

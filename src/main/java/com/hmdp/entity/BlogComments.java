@@ -36,7 +36,7 @@ public class BlogComments implements Serializable {
     private Integer liked;
 
     // 0 = visible, 1 = reported, 2 = hidden.
-    private Boolean status;
+    private Integer status;
 
     private LocalDateTime createTime;
 

@@ -13,6 +13,8 @@ public interface IUserService extends IService<User> {
 
     Result login(LoginFormDTO loginForm);
 
+    Result resetPassword(LoginFormDTO form);
+
     Result sign();
 
     Result signCount();

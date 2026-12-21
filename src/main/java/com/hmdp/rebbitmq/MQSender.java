@@ -1,21 +1,31 @@
 package com.hmdp.rebbitmq;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hmdp.config.RabbitMQTopicConfig;
-import lombok.extern.slf4j.Slf4j;
+import com.hmdp.entity.VoucherOrder;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-@Slf4j
 @Service
 public class MQSender {
+    private final RabbitTemplate rabbit;
+    private final ObjectMapper json;
 
-    @Autowired
-    private RabbitTemplate rabbitTemplate;
+    public MQSender(RabbitTemplate rabbit, ObjectMapper json) {
+        this.rabbit = rabbit;
+        this.json = json;
+    }
 
-    private static final String ROUTINGKEY = "seckill.message";
-    public void sendSeckillMessage(String msg){
-        log.debug("Publishing seckill order message, payload={}", msg);
-        rabbitTemplate.convertAndSend(RabbitMQTopicConfig.EXCHANGE, ROUTINGKEY, msg);
+    public CorrelationData sendSeckillMessage(VoucherOrder order) {
+        CorrelationData correlation = new CorrelationData(order.getId().toString());
+        try {
+            rabbit.convertAndSend(RabbitMQTopicConfig.EXCHANGE, "seckill.message",
+                    json.writeValueAsString(order), correlation);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalArgumentException("Unable to serialize voucher order", ex);
+        }
+        return correlation;
     }
 }

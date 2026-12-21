@@ -1,177 +1,160 @@
 package com.hmdp.service.impl;
 
-import cn.hutool.core.util.BooleanUtil;
-import cn.hutool.core.util.StrUtil;
-import cn.hutool.json.JSONObject;
-import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.dto.Result;
 import com.hmdp.entity.Shop;
 import com.hmdp.mapper.ShopMapper;
 import com.hmdp.service.IShopService;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.hmdp.service.ShopCacheInvalidation.ShopChanged;
 import com.hmdp.utils.CacheClient;
-import com.hmdp.utils.RedisData;
 import com.hmdp.utils.SystemConstants;
-import lombok.extern.slf4j.Slf4j;
-import org.apache.ibatis.logging.Log;
-import org.springframework.data.geo.*;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.geo.Circle;
+import org.springframework.data.geo.Distance;
+import org.springframework.data.geo.GeoResults;
+import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
-import org.springframework.data.redis.core.GeoOperations;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.domain.geo.Metrics;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-
-import javax.annotation.Resource;
-
-import java.time.LocalDateTime;
-import java.util.*;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
-import static com.hmdp.utils.RedisConstants.*;
+import static com.hmdp.utils.RedisConstants.CACHE_SHOP_KEY;
+import static com.hmdp.utils.RedisConstants.LOCK_SHOP_KEY;
+import static com.hmdp.utils.RedisConstants.SHOP_GEO_KEY;
 
 @Service
-@Slf4j
 public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IShopService {
+    private final StringRedisTemplate redis;
+    private final CacheClient cache;
+    private final ApplicationEventPublisher events;
 
-    @Resource
-    private StringRedisTemplate stringRedisTemplate;
-
-    @Resource
-    private CacheClient cacheClient;
-
+    public ShopServiceImpl(StringRedisTemplate redis, CacheClient cache, ApplicationEventPublisher events) {
+        this.redis = redis;
+        this.cache = cache;
+        this.events = events;
+    }
 
     @Override
     public Result queryBiId(Long id) {
-
-        Shop shop = cacheClient.queryWithLogicalExpire(CACHE_SHOP_KEY, id, Shop.class, this::getById, 20L, TimeUnit.SECONDS, LOCK_SHOP_KEY);
-        if(shop==null){
-            return Result.fail("Shop not found");
-        }
-        return Result.ok(shop);
+        Shop shop = cache.queryWithLogicalExpire(CACHE_SHOP_KEY, id, Shop.class,
+                this::getById, 60L, TimeUnit.SECONDS, LOCK_SHOP_KEY);
+        return shop == null ? Result.fail("Shop not found.") : Result.ok(shop);
     }
 
-    public Shop queryWithMutex(Long id){
-        String shopJson = stringRedisTemplate.opsForValue().get(CACHE_SHOP_KEY + id);
-
-        if(StrUtil.isNotBlank(shopJson)){
-            Shop shop = JSONUtil.toBean(shopJson, Shop.class);
-            return shop;
+    @Override
+    @Transactional
+    public Result create(Shop shop) {
+        if (shop.getName() == null || shop.getName().trim().isEmpty() || shop.getTypeId() == null
+                || shop.getAddress() == null || !coordinatesValid(shop.getX(), shop.getY())) {
+            return Result.fail("Enter a shop name, category, address and valid coordinates.");
         }
-
-        if(shopJson != null){
-            return null;
-        }
-        Shop shop = null;
-
-        String lockKey = LOCK_SHOP_KEY + id;
-
-        try {
-            boolean isLock = tryLock(lockKey);
-            if(!isLock){
-                Thread.sleep(50);
-                return queryWithMutex(id);
-            }
-
-            shop = getById(id);
-            Thread.sleep(200);
-            if(shop==null){
-                stringRedisTemplate.opsForValue().set(CACHE_SHOP_KEY + id, "", CACHE_NULL_TTL, TimeUnit.MINUTES);
-
-                return null;
-            }
-            stringRedisTemplate.opsForValue().set(CACHE_SHOP_KEY + id, JSONUtil.toJsonStr(shop), CACHE_SHOP_TTL, TimeUnit.MINUTES);
-        } catch (InterruptedException e) {
-            throw new RuntimeException(e);
-        }finally {
-            unlock(lockKey);
-        }
-        return shop;
-    }
-
-
-
-    public Shop queryWithPassThrough(Long id){
-        return cacheClient
-                .queryWithPassThrough(CACHE_SHOP_KEY, id, Shop.class, this::getById, CACHE_SHOP_TTL, TimeUnit.MINUTES);
+        shop.setId(null);
+        if (shop.getImages() == null) shop.setImages("");
+        if (shop.getSold() == null) shop.setSold(0);
+        if (shop.getComments() == null) shop.setComments(0);
+        if (shop.getScore() == null) shop.setScore(0);
+        save(shop);
+        events.publishEvent(new ShopChanged(shop.getId(), shop.getTypeId(), shop.getTypeId()));
+        return Result.ok(shop.getId());
     }
 
     @Override
     @Transactional
     public Result update(Shop shop) {
-        Long id = shop.getId();
-        if(id == null){
-            return Result.fail("Shop ID is required");
+        Shop previous = shop.getId() == null ? null : getById(shop.getId());
+        if (previous == null) {
+            return Result.fail("Shop not found.");
         }
-
+        if ((shop.getX() != null || shop.getY() != null)
+                && !coordinatesValid(shop.getX() == null ? previous.getX() : shop.getX(),
+                                     shop.getY() == null ? previous.getY() : shop.getY())) {
+            return Result.fail("Enter valid shop coordinates.");
+        }
         updateById(shop);
-
-        stringRedisTemplate.delete(CACHE_SHOP_KEY + id);
+        long newType = shop.getTypeId() == null ? previous.getTypeId() : shop.getTypeId();
+        events.publishEvent(new ShopChanged(shop.getId(), previous.getTypeId(), newType));
         return Result.ok();
     }
 
     @Override
     public Result queryShopByType(Integer typeId, Integer current, Double x, Double y) {
-        if(x==null||y==null){
-            Page<Shop> page = query()
-                    .eq("type_id", typeId)
+        if (current < 1 || current > 200 || typeId < 1) {
+            return Result.fail("Enter a valid category and page.");
+        }
+        if (x == null && y == null) {
+            Page<Shop> page = query().eq("type_id", typeId).orderByAsc("id")
                     .page(new Page<>(current, SystemConstants.DEFAULT_PAGE_SIZE));
-            return Result.ok(page.getRecords());
+            return Result.ok(page.getRecords(), page.getTotal());
         }
-        int from = (current-1) * SystemConstants.DEFAULT_PAGE_SIZE;
-        int end = current * SystemConstants.DEFAULT_PAGE_SIZE;
-        String key = SHOP_GEO_KEY + typeId;
-        GeoResults<RedisGeoCommands.GeoLocation<String>> results = stringRedisTemplate.opsForGeo()
-                .radius(key, new Circle(new Point(x, y), new Distance(5000)),
-                        RedisGeoCommands.GeoRadiusCommandArgs.newGeoRadiusArgs()
-                                .includeDistance()
-                                .sortAscending()
-                                .limit(end)
-                );
-        if(results == null){
-            return Result.ok(Collections.emptyList());
+        if (!coordinatesValid(x, y)) {
+            return Result.fail("Enter valid coordinates.");
         }
-        List<GeoResult<RedisGeoCommands.GeoLocation<String>>> list = results.getContent();
-        if(list.size() <= from){
-            return Result.ok(Collections.emptyList());
-        }
-        List<Long> ids = new ArrayList<>(list.size());
-        Map<String, Distance> distanceMap = new HashMap<>(list.size());
-        list.stream().skip(from).forEach(result ->{
-            String shopIdStr = result.getContent().getName();
-            ids.add(Long.valueOf(shopIdStr));
-            Distance distance = result.getDistance();
-            distanceMap.put(shopIdStr, distance);
-        });
-        String idsStr = StrUtil.join(",",ids);
-        List<Shop> shops = query().in("id", ids).last("ORDER BY FIELD(id," + idsStr + ")").list();
 
-        for (Shop shop : shops) {
-            shop.setDistance(distanceMap.get(shop.getId().toString()).getValue());
+        String key = SHOP_GEO_KEY + typeId;
+        if (!Boolean.TRUE.equals(redis.hasKey(key))) {
+            rebuildGeoIndex(typeId, key);
+        }
+        int pageSize = SystemConstants.DEFAULT_PAGE_SIZE;
+        GeoResults<RedisGeoCommands.GeoLocation<String>> results = redis.opsForGeo().radius(key,
+                new Circle(new Point(x, y), new Distance(5, org.springframework.data.geo.Metrics.KILOMETERS)),
+                RedisGeoCommands.GeoRadiusCommandArgs.newGeoRadiusArgs()
+                        .includeDistance().sortAscending().limit((long) current * pageSize));
+        List<Shop> shops = new ArrayList<>();
+        if (results == null) {
+            return Result.ok(shops);
+        }
+        Map<Long, Double> distances = new HashMap<>();
+        List<Long> ids = results.getContent().stream().skip((long) (current - 1) * pageSize).map(hit -> {
+            Long id = Long.valueOf(hit.getContent().getName());
+            distances.put(id, hit.getDistance().getValue() * 1000);
+            return id;
+        }).collect(Collectors.toList());
+        if (ids.isEmpty()) {
+            return Result.ok(shops);
+        }
+        Map<Long, Shop> loaded = listByIds(ids).stream().collect(Collectors.toMap(Shop::getId, shop -> shop));
+        for (Long id : ids) {
+            Shop shop = loaded.get(id);
+            if (shop != null && shop.getTypeId().longValue() == typeId.longValue()) {
+                shop.setDistance(distances.get(id));
+                shops.add(shop);
+            }
         }
         return Result.ok(shops);
     }
 
-    private boolean tryLock(String key){
-        Boolean flag = stringRedisTemplate.opsForValue().setIfAbsent(key, "1", LOCK_SHOP_TTL, TimeUnit.SECONDS);
-        return BooleanUtil.isTrue(flag);
+    private void rebuildGeoIndex(int typeId, String key) {
+        cache.withLock("lock:geo:" + typeId, () -> {
+            if (!Boolean.TRUE.equals(redis.hasKey(key))) {
+                Map<String, Point> points = new HashMap<>();
+                for (Shop shop : query().eq("type_id", typeId).list()) {
+                    if (coordinatesValid(shop.getX(), shop.getY())) {
+                        points.put(shop.getId().toString(), new Point(shop.getX(), shop.getY()));
+                    }
+                }
+                if (!points.isEmpty()) {
+                    redis.opsForGeo().add(key, points);
+                    redis.expire(key, Duration.ofMinutes(30));
+                }
+            }
+            return null;
+        });
     }
 
-    private void unlock(String key){
-        stringRedisTemplate.delete(key);
+    private boolean coordinatesValid(Double x, Double y) {
+        return x != null && y != null && Math.abs(x) <= 180 && Math.abs(y) <= 85;
     }
 
-    public void saveShop2Redis(Long id, Long expireSeconds) throws InterruptedException {
-        Shop shop = getById(id);
-        Thread.sleep(200);
-        RedisData redisData = new RedisData();
-        redisData.setData(shop);
-        redisData.setExpireTime(LocalDateTime.now().plusSeconds(expireSeconds));
-        stringRedisTemplate.opsForValue().set(CACHE_SHOP_KEY+id, JSONUtil.toJsonStr(redisData));
+    public void saveShop2Redis(Long id, Long seconds) {
+        cache.setWithLogicalExpire(CACHE_SHOP_KEY + id, getById(id), seconds, TimeUnit.SECONDS);
     }
 }

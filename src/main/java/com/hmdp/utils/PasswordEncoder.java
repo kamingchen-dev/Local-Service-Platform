@@ -1,29 +1,36 @@
 package com.hmdp.utils;
 
-
-import cn.hutool.core.util.RandomUtil;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.util.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
-public class PasswordEncoder {
+public final class PasswordEncoder {
+    private static final BCryptPasswordEncoder BCRYPT = new BCryptPasswordEncoder();
+
+    private PasswordEncoder() {
+    }
 
     public static String encode(String password) {
-        String salt = RandomUtil.randomString(20);
-        return encode(password,salt);
+        return BCRYPT.encode(password);
     }
-    private static String encode(String password, String salt) {
-        return salt + "@" + DigestUtils.md5DigestAsHex((password + salt).getBytes(StandardCharsets.UTF_8));
-    }
-    public static Boolean matches(String encodedPassword, String rawPassword) {
-        if (encodedPassword == null || rawPassword == null) {
+
+    public static boolean matches(String encodedPassword, String rawPassword) {
+        if (encodedPassword == null || rawPassword == null
+                || rawPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
             return false;
         }
-        if(!encodedPassword.contains("@")){
-            throw new RuntimeException("Invalid encoded password format");
+        if (encodedPassword.startsWith("$2")) {
+            return BCRYPT.matches(rawPassword, encodedPassword);
         }
-        String[] arr = encodedPassword.split("@");
-        String salt = arr[0];
-        return encodedPassword.equals(encode(rawPassword, salt));
+        int separator = encodedPassword.indexOf('@');
+        if (separator < 1) {
+            return false;
+        }
+        String salt = encodedPassword.substring(0, separator);
+        String previousHash = DigestUtils.md5DigestAsHex((rawPassword + salt).getBytes(StandardCharsets.UTF_8));
+        return MessageDigest.isEqual(previousHash.getBytes(StandardCharsets.US_ASCII),
+                encodedPassword.substring(separator + 1).getBytes(StandardCharsets.US_ASCII));
     }
 }

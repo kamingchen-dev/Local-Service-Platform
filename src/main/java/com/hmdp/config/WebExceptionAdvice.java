@@ -9,6 +9,16 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class WebExceptionAdvice {
 
+    @ExceptionHandler(IllegalArgumentException.class)
+    public Result handleInvalidInput(IllegalArgumentException ex) {
+        return Result.fail(ex.getMessage());
+    }
+
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public Result handleLargeUpload() {
+        return Result.fail("Choose an image up to 5 MB.");
+    }
+
     @ExceptionHandler(RuntimeException.class)
     public Result handleRuntimeException(RuntimeException e) {
         log.error("Unhandled runtime exception", e);
