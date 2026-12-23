@@ -2,6 +2,29 @@
 
 Browse neighborhood shops, reserve vouchers, and share reviews. The English web application and its REST API run from the same Spring Boot service. MySQL stores shops, members, reviews, and orders. Redis supports shop caching, proximity search, check-ins, verification codes, and flash-sale reservations. RabbitMQ handles order persistence and deferred shop-cache invalidation.
 
+## Screenshots
+
+Captured from the running Docker Compose demo with sample data.
+
+![Explore page with shop search, category filters, and three shop cards](screenshots/explore.jpg)
+
+<details>
+<summary>View shop details, confirmed orders, and reviews</summary>
+
+### Shop details and vouchers
+
+![Harbour Table with a flash-sale voucher and a regular voucher](screenshots/shop-detail.jpg)
+
+### Confirmed orders
+
+![Order history showing a confirmed flash-sale reservation and a confirmed regular voucher claim](screenshots/orders.jpg)
+
+### Reviews and comments
+
+![Review details with a photo, a like button, and a member comment](screenshots/reviews.jpg)
+
+</details>
+
 ## Technology stack
 
 | Area | Technologies |
