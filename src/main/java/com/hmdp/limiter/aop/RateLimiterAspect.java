@@ -5,7 +5,6 @@ import com.hmdp.limiter.exception.RateLimitException;
 import com.hmdp.utils.UserHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.aspectj.lang.JoinPoint;
-import org.aspectj.lang.Signature;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Before;
 import org.aspectj.lang.reflect.MethodSignature;
@@ -20,6 +19,7 @@ import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
 import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.UUID;
 
 @Aspect
 @Component
@@ -57,7 +57,7 @@ public class RateLimiterAspect {
         return stringRedisTemplate.execute(
                 SLIDING_WINDOW_SCRIPT,
                 Collections.singletonList(key),
-                window.toString(), limit.toString(), Long.toString(now)
+                window.toString(), limit.toString(), Long.toString(now), UUID.randomUUID().toString()
         );
     }
 
@@ -87,17 +87,7 @@ public class RateLimiterAspect {
 
     private String getClientIp() {
         HttpServletRequest request = ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest();
-        String ip = request.getHeader("X-Forwarded-For");
-        if (ip == null || ip.length() == 0 || "unknown".equalsIgnoreCase(ip)) {
-            ip = request.getHeader("Proxy-Client-IP");
-        }
-        if (ip == null || ip.length() == 0 || "unknown".equalsIgnoreCase(ip)) {
-            ip = request.getHeader("WL-Proxy-Client-IP");
-        }
-        if (ip == null || ip.length() == 0 || "unknown".equalsIgnoreCase(ip)) {
-            ip = request.getRemoteAddr();
-        }
-        return ip;
+        return request.getRemoteAddr();
     }
 
     private String getCurrentUserId() {

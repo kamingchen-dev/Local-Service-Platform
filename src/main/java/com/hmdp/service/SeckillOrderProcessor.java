@@ -4,9 +4,13 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.mapper.VoucherOrderMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+@Slf4j
 @Service
 public class SeckillOrderProcessor {
     private final VoucherOrderMapper orders;
@@ -23,7 +27,10 @@ public class SeckillOrderProcessor {
     @Transactional
     public boolean persist(VoucherOrder order) {
         SeckillVoucher sale = lockSale(order);
-        if (orders.selectById(order.getId()) != null || !reservations.isPending(order)) {
+        if (confirmStoredOrder(order.getId())) {
+            return false;
+        }
+        if (!reservations.isPending(order) || reservations.rejectExpired(order)) {
             return false;
         }
         boolean duplicate = orders.selectCount(Wrappers.<VoucherOrder>lambdaQuery()
@@ -38,13 +45,38 @@ public class SeckillOrderProcessor {
         if (!available || orders.insert(order) != 1) {
             throw new IllegalStateException("Voucher order could not be stored");
         }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    reservations.confirm(order);
+                } catch (RuntimeException ex) {
+                    log.warn("Reservation cleanup deferred for committed order {}", order.getId(), ex);
+                }
+            }
+        });
         return true;
     }
 
     @Transactional
     public boolean rejectIfUnstored(VoucherOrder order) {
         lockSale(order);
-        return orders.selectById(order.getId()) == null && reservations.reject(order);
+        return !confirmStoredOrder(order.getId()) && reservations.reject(order);
+    }
+
+    @Transactional
+    public boolean reconcileExpired(VoucherOrder order) {
+        lockSale(order);
+        return !confirmStoredOrder(order.getId()) && reservations.rejectExpired(order);
+    }
+
+    private boolean confirmStoredOrder(long orderId) {
+        VoucherOrder stored = orders.selectById(orderId);
+        if (stored == null) {
+            return false;
+        }
+        reservations.confirm(stored);
+        return true;
     }
 
     private SeckillVoucher lockSale(VoucherOrder order) {

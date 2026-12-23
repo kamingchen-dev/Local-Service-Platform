@@ -61,7 +61,7 @@ services:
       rabbitmq:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8081/shop-type/list"]
+      test: ["CMD-SHELL", "curl -fsS --max-time 4 http://127.0.0.1:8081/shop-type/list | grep -q '\"success\":true'"]
       interval: 5s
       timeout: 5s
       retries: 12

@@ -1,6 +1,7 @@
 package com.hmdp.config;
 
 import com.hmdp.dto.Result;
+import com.hmdp.limiter.exception.RateLimitException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -9,8 +10,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class WebExceptionAdvice {
 
-    @ExceptionHandler(IllegalArgumentException.class)
-    public Result handleInvalidInput(IllegalArgumentException ex) {
+    @ExceptionHandler({IllegalArgumentException.class, RateLimitException.class})
+    public Result handleInvalidRequest(RuntimeException ex) {
         return Result.fail(ex.getMessage());
     }
 

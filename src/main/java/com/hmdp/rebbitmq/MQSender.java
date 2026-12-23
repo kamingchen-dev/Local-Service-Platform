@@ -18,14 +18,10 @@ public class MQSender {
         this.json = json;
     }
 
-    public CorrelationData sendSeckillMessage(VoucherOrder order) {
+    public CorrelationData sendSeckillMessage(VoucherOrder order) throws JsonProcessingException {
+        String message = json.writeValueAsString(order);
         CorrelationData correlation = new CorrelationData(order.getId().toString());
-        try {
-            rabbit.convertAndSend(RabbitMQTopicConfig.EXCHANGE, "seckill.message",
-                    json.writeValueAsString(order), correlation);
-        } catch (JsonProcessingException ex) {
-            throw new IllegalArgumentException("Unable to serialize voucher order", ex);
-        }
+        rabbit.convertAndSend(RabbitMQTopicConfig.EXCHANGE, "seckill.message", message, correlation);
         return correlation;
     }
 }

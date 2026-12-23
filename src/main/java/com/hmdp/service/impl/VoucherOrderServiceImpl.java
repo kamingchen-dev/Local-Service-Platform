@@ -2,6 +2,7 @@ package com.hmdp.service.impl;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.hmdp.dto.Result;
@@ -20,7 +21,6 @@ import com.hmdp.utils.UserHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
-import org.springframework.amqp.AmqpConnectException;
 import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -97,15 +97,21 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         try {
             CorrelationData correlation = sender.sendSeckillMessage(order);
             correlation.getFuture().addCallback(confirm -> {
-                if (!confirm.isAck() || correlation.getReturnedMessage() != null) {
-                    rejectIfUnstored(order);
+                // A return or NACK can coexist with an earlier attempt that reached a queue.
+                if (correlation.getReturnedMessage() != null) {
+                    log.warn("Order {} publish was returned; awaiting reservation reconciliation", order.getId());
+                } else if (!confirm.isAck()) {
+                    log.warn("Order {} publish was negatively acknowledged; awaiting reservation reconciliation ({})",
+                            order.getId(), confirm.getReason());
                 }
             }, error -> log.warn("Confirmation unavailable for order {}", order.getId(), error));
-        } catch (AmqpConnectException ex) {
-            reservations.reject(order);
-            return Result.fail("Ordering is temporarily unavailable. Please try again.");
+        } catch (JsonProcessingException ex) {
+            log.warn("Order {} could not be serialized before publishing", order.getId(), ex);
+            if (rejectUnsentOrder(order)) {
+                return Result.fail("Ordering is temporarily unavailable. Please try again.");
+            }
         } catch (AmqpException ex) {
-            // A disconnected publisher may still have delivered the message.
+            // The deadline index also covers a confirm that never arrives or a process failure here.
             log.warn("Delivery cannot yet be confirmed for order {}", order.getId(), ex);
         }
         return Result.ok(order.getId().toString());
@@ -181,11 +187,12 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         return result;
     }
 
-    private void rejectIfUnstored(VoucherOrder order) {
+    private boolean rejectUnsentOrder(VoucherOrder order) {
         try {
-            seckillOrders.rejectIfUnstored(order);
+            return seckillOrders.rejectIfUnstored(order);
         } catch (RuntimeException ex) {
-            log.warn("Unable to reconcile rejected order {}", order.getId(), ex);
+            log.warn("Reservation cleanup deferred for unsent order {}", order.getId(), ex);
+            return false;
         }
     }
 }
