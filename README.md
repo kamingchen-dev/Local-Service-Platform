@@ -1,5 +1,9 @@
 # Local Service Platform
 
+[![Java 8](https://img.shields.io/badge/Java-8-4c51bf?logo=openjdk&logoColor=white)](#technology-stack)
+[![Spring Boot 2.3](https://img.shields.io/badge/Spring%20Boot-2.3-6DB33F?logo=springboot&logoColor=white)](#technology-stack)
+[![Build and test](https://github.com/kamingchen-dev/Local-Service-Platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kamingchen-dev/Local-Service-Platform/actions/workflows/ci.yml)
+
 Browse neighborhood shops, reserve vouchers, and share reviews. The English web application and its REST API run from the same Spring Boot service. MySQL stores shops, members, reviews, and orders. Redis supports shop caching, proximity search, check-ins, verification codes, and flash-sale reservations. RabbitMQ handles order persistence and deferred shop-cache invalidation.
 
 ## Screenshots
@@ -172,6 +176,17 @@ For manual development, import [the schema](src/main/resources/db/schema.sql) in
 - A slow or unavailable RabbitMQ connection can delay the HTTP response. The pending deadline governs recovery when a publish result cannot be established. A request whose response timed out may still have created an order.
 - Redis and MySQL changes converge through the order state checks and reconciliation. Review likes and feed updates use separate database and Redis writes and have weaker consistency during failures.
 
+## Reference and Engineering Enhancements
+
+The initial local-services domain model and learning scaffold were adapted from the educational repository [Madgeaaaaa/hmdp](https://github.com/Madgeaaaaa/hmdp) (based on the Heima Dianping Redis tutorial). This repository is maintained as a personal learning and portfolio project; third-party code, libraries, and media remain subject to their original rights and terms.
+
+Key engineering enhancements built in this version:
+
+- **Flash-sale failure recovery & reconciliation**: Added RabbitMQ publisher confirms, a durable failure recovery queue (`OrderRetryRecovery`), scheduled Redis sorted-set reconciliation (`OrderReservationReconciler`), and idempotent Lua confirmation/rejection scripts (`confirm-order.lua`, `reject-order.lua`) coordinated under MySQL `FOR UPDATE` stock-row locks.
+- **Post-commit cache consistency**: Moved shop and GEO cache invalidation to Spring `@TransactionalEventListener` after MySQL commit, with Redisson locking and RabbitMQ dead-letter queue (DLQ) retries on failure.
+- **Full-stack demo, auth & containerization**: Built a runnable English storefront, JWT + Redis session revocation, role-based access guards (`@ManagerEndpoint`, `@PublicEndpoint`), and a single-command Docker Compose stack (MySQL 8, Redis 8, RabbitMQ 4.1).
+- **Automated verification & CI**: Added JUnit 5 unit tests, an 11-scenario order-reliability integration suite (`OrderReliabilityIntegrationTest`), a Python end-to-end smoke script (`scripts/smoke.py`), and GitHub Actions CI.
+
 ## Demo photography
 
 The shop listings use sample data and illustrative photography. The demo photos are available under the [Unsplash License](https://unsplash.com/license).
@@ -181,7 +196,3 @@ The shop listings use sample data and illustrative photography. The demo photos 
 | Harbour Table | [Restaurant interior](https://images.unsplash.com/photo-1517248135467-4c7edcad34c4) |
 | Morning Kind Cafe | [Cafe interior](https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb) |
 | Lantern Noodle Bar | [Ramen bowl by Michele Blackwell](https://unsplash.com/photos/round-white-bowl-with-ramen-and-egg-rAyCBQTH7ws) |
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).
