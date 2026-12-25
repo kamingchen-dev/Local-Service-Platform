@@ -101,7 +101,7 @@ flowchart TD
 4. Recovery and scheduled reconciliation take the same MySQL stock-row lock as the order consumer and check the database first. A stored order is confirmed. An expired reservation with no order, or an unstored order sent for failure recovery, is rejected. The rejection script restores stock and clears the buyer marker and deadline index together. Its `Pending` check makes repeated compensation idempotent.
 5. Regular vouchers use a synchronous claim. The order history comes from MySQL, and the API serializes order IDs as strings to preserve their precision in JavaScript.
 
-The reservation deadline defaults to 120 seconds. The reconciler checks up to 100 due entries on each run, with a five-second delay between runs. Failed reconciliation leaves the entry available for the next run or an application restart. The app accepts `HMDP_SECKILL_RESERVATION_TIMEOUT_MS` and `HMDP_SECKILL_RECONCILE_DELAY_MS` for overrides. Terminal Redis status entries expire after 24 hours. MySQL retains confirmed orders and remains authoritative for their status.
+The reservation deadline defaults to 120 seconds. The reconciler checks up to 100 due entries on each run, with a five-second delay between runs. Failed reconciliation leaves the entry available for the next run or an application restart. The app accepts `LOCAL_SERVICE_SECKILL_RESERVATION_TIMEOUT_MS` and `LOCAL_SERVICE_SECKILL_RECONCILE_DELAY_MS` for overrides. Terminal Redis status entries expire after 24 hours. MySQL retains confirmed orders and remains authoritative for their status.
 
 ### Accounts and community
 
@@ -150,15 +150,15 @@ The order reliability suite needs a disposable MySQL 8 database seeded with the 
 RUN_ORDER_RELIABILITY_TESTS=true mvn -Duser.timezone=UTC -Dtest=OrderReliabilityIntegrationTest test
 ```
 
-The suite covers consumer retries, repeated recovery messages, an ambiguous publish both with and without delivery, serialization failure, expiry, application restart, and races between consumption and reconciliation. Set `RUN_MANUAL_DEMOS=true` with the same service connections and `HMDP_DEMO_ENABLED=true` to include the original Redis and Redisson exercises in `mvn test`.
+The suite covers consumer retries, repeated recovery messages, an ambiguous publish both with and without delivery, serialization failure, expiry, application restart, and races between consumption and reconciliation. Set `RUN_MANUAL_DEMOS=true` with the same service connections and `LOCAL_SERVICE_DEMO_ENABLED=true` to include the original Redis and Redisson exercises in `mvn test`.
 
-For manual development, import [the schema](src/main/resources/db/hmdp.sql) into a MySQL database and optionally load [demo data](src/main/resources/db/demo.sql) into a fresh local database. Set the Spring datasource, Redis, and RabbitMQ connection variables and provide `HMDP_JWT_USER_SECRET_KEY` before running `mvn spring-boot:run`. For the disposable sample database, enable `HMDP_DEMO_ENABLED=true` and set `HMDP_MANAGER_ID=2`. The schema uses `CREATE TABLE IF NOT EXISTS`, so updates to constraints for an existing database should be applied as a database migration.
+For manual development, import [the schema](src/main/resources/db/schema.sql) into a MySQL database and optionally load [demo data](src/main/resources/db/demo.sql) into a fresh local database. Set the Spring datasource, Redis, and RabbitMQ connection variables and provide `LOCAL_SERVICE_JWT_USER_SECRET_KEY` before running `mvn spring-boot:run`. For the disposable sample database, enable `LOCAL_SERVICE_DEMO_ENABLED=true` and set `LOCAL_SERVICE_MANAGER_ID=2`. The schema uses `CREATE TABLE IF NOT EXISTS`, so updates to constraints for an existing database should be applied as a database migration.
 
 ## Project layout
 
 | Path | Contents |
 | --- | --- |
-| `src/main/java/com/hmdp` | Controllers, services, persistence, session handling, RabbitMQ producers and consumers, and scheduled reconciliation |
+| `src/main/java/com/localservice` | Controllers, services, persistence, session handling, RabbitMQ producers and consumers, and scheduled reconciliation |
 | `src/main/resources/static` | English storefront, JavaScript, styles, and sample images |
 | `src/main/resources/db` | MySQL schema and demo data |
 | `src/main/resources/*.lua` | Flash-sale reservation, rate limiting, and atomic key operations |
@@ -172,13 +172,7 @@ For manual development, import [the schema](src/main/resources/db/hmdp.sql) into
 - A slow or unavailable RabbitMQ connection can delay the HTTP response. The pending deadline governs recovery when a publish result cannot be established. A request whose response timed out may still have created an order.
 - Redis and MySQL changes converge through the order state checks and reconciliation. Review likes and feed updates use separate database and Redis writes and have weaker consistency during failures.
 
-## Acknowledgements
-
-The original domain model and learning exercises were adapted from the Heima Dianping educational project used in the Heima Programmer Redis course. The earlier project README also identified a course-code mirror. [Course](https://www.bilibili.com/video/BV1cr4y1671t) · [Course-code mirror](https://github.com/cs001020/hmdp)
-
-The reference archive used for the source comparison is available at [Madgeaaaaa/hmdp](https://github.com/Madgeaaaaa/hmdp/tree/0bfd67148578229bc25b98fa592a2cc6b142e0f7). Third-party code, libraries, and images remain subject to their applicable terms.
-
-### Demo photography
+## Demo photography
 
 The shop listings use sample data and illustrative photography. The demo photos are available under the [Unsplash License](https://unsplash.com/license).
 
@@ -187,3 +181,7 @@ The shop listings use sample data and illustrative photography. The demo photos 
 | Harbour Table | [Restaurant interior](https://images.unsplash.com/photo-1517248135467-4c7edcad34c4) |
 | Morning Kind Cafe | [Cafe interior](https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb) |
 | Lantern Noodle Bar | [Ramen bowl by Michele Blackwell](https://unsplash.com/photos/round-white-bowl-with-ramen-and-egg-rAyCBQTH7ws) |
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

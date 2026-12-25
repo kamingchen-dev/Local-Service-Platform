@@ -5,7 +5,7 @@ spring:
     name: local-service-platform
   datasource:
     driver-class-name: com.mysql.jdbc.Driver
-    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/hmdp?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/local_service?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
     username: ${SPRING_DATASOURCE_USERNAME:root}
     password: ${SPRING_DATASOURCE_PASSWORD:}
   redis:
@@ -55,15 +55,15 @@ spring:
         max-interval: 10000ms
         multiplier: 1
 mybatis-plus:
-  type-aliases-package: com.hmdp.entity
+  type-aliases-package: com.localservice.entity
 logging:
   level:
-    com.hmdp: ${HMDP_LOG_LEVEL:info}
+    com.localservice: ${LOCAL_SERVICE_LOG_LEVEL:info}
 
-hmdp:
+localservice:
   demo:
-    enabled: ${HMDP_DEMO_ENABLED:false}
-  manager-id: ${HMDP_MANAGER_ID:0}
+    enabled: ${LOCAL_SERVICE_DEMO_ENABLED:false}
+  manager-id: ${LOCAL_SERVICE_MANAGER_ID:0}
   jwt:
-    user-secret-key: ${HMDP_JWT_USER_SECRET_KEY:}
+    user-secret-key: ${LOCAL_SERVICE_JWT_USER_SECRET_KEY:}
     user-ttl: 21600000

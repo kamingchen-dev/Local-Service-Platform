@@ -8,7 +8,7 @@ services:
       MYSQL_ROOT_PASSWORD: ${DEMO_MYSQL_ROOT_PASSWORD:-local-service-root-demo}
     volumes:
       - mysql-data:/var/lib/mysql
-      - ./src/main/resources/db/hmdp.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./src/main/resources/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./src/main/resources/db/demo.sql:/docker-entrypoint-initdb.d/02-demo.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u $$MYSQL_USER -D $$MYSQL_DATABASE -Nse 'SELECT COUNT(*) FROM tb_shop'"]
@@ -49,10 +49,10 @@ services:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_USERNAME: local_service
       SPRING_RABBITMQ_PASSWORD: ${DEMO_RABBIT_PASSWORD:-local-service-rabbit-demo}
-      HMDP_DEMO_ENABLED: "true"
-      HMDP_MANAGER_ID: "2"
-      HMDP_IMAGE_UPLOAD_DIR: /app/uploads
-      HMDP_JWT_USER_SECRET_KEY: ${HMDP_JWT_USER_SECRET_KEY:-}
+      LOCAL_SERVICE_DEMO_ENABLED: "true"
+      LOCAL_SERVICE_MANAGER_ID: "2"
+      LOCAL_SERVICE_IMAGE_UPLOAD_DIR: /app/uploads
+      LOCAL_SERVICE_JWT_USER_SECRET_KEY: ${LOCAL_SERVICE_JWT_USER_SECRET_KEY:-}
     depends_on:
       mysql:
         condition: service_healthy

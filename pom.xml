@@ -8,11 +8,11 @@
         <version>2.3.12.RELEASE</version>
         <relativePath/>
     </parent>
-    <groupId>com.hmdp</groupId>
-    <artifactId>hm-dianping</artifactId>
+    <groupId>com.localservice</groupId>
+    <artifactId>local-service-platform</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-    <name>hm-dianping</name>
-    <description>Demo project for Spring Boot</description>
+    <name>local-service-platform</name>
+    <description>Spring Boot local service platform with Redis caching, Lua flash-sale reservations, RabbitMQ order processing, and MySQL persistence</description>
     <properties>
         <java.version>1.8</java.version>
     </properties>
